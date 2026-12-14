@@ -3,7 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { writeText, readText } from "@tauri-apps/plugin-clipboard-manager";
 import { useEnhanceStream } from "./hooks/useEnhanceStream";
-import { DEFAULT_CONFIG, type EnhanceMode, type ModelConfig } from "./types";
+import {
+  DEFAULT_CONFIG,
+  DEFAULT_PROFILES,
+  type EnhanceMode,
+  type ModelConfig,
+  type ModelProfile
+} from "./types";
 
 const MODES: { id: EnhanceMode; label: string }[] = [
   { id: "agent", label: "Agent 任务" },
@@ -92,6 +98,20 @@ function formatShortcutFromEvent(e: KeyboardEvent): {
   return { shortcut: combined, preview: combined };
 }
 
+function normalizeConfig(loaded: Partial<ModelConfig>): ModelConfig {
+  const profiles =
+    Array.isArray(loaded.profiles) && loaded.profiles.length > 0
+      ? loaded.profiles
+      : DEFAULT_PROFILES;
+  const activeId = loaded.active_profile_id || profiles[0].id;
+  return {
+    ...DEFAULT_CONFIG,
+    ...loaded,
+    active_profile_id: activeId,
+    profiles
+  };
+}
+
 export default function App() {
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<EnhanceMode>("agent");
@@ -116,7 +136,7 @@ export default function App() {
 
   useEffect(() => {
     invoke<ModelConfig>("load_config")
-      .then((loaded) => setConfig({ ...DEFAULT_CONFIG, ...loaded }))
+      .then((loaded) => setConfig(normalizeConfig(loaded)))
       .catch(() => {});
     invoke<string | null>("get_shortcut_warning")
       .then((warn) => {
@@ -203,6 +223,92 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [reset, showSettings, recordingHotkey]);
 
+  const activeProfile =
+    config.profiles.find((p) => p.id === config.active_profile_id) ?? config.profiles[0];
+
+  const selectProfile = (profileId: string, persist = false) => {
+    const target = config.profiles.find((p) => p.id === profileId);
+    if (!target) return;
+    const nextConfig: ModelConfig = {
+      ...config,
+      active_profile_id: target.id,
+      base_url: target.base_url,
+      api_key: target.api_key,
+      model: target.model,
+      keep_alive: target.keep_alive,
+      disable_thinking: target.disable_thinking
+    };
+    setConfig(nextConfig);
+    setModels([]);
+    setModelsStatus(null);
+    setSettingsError(null);
+    if (persist) {
+      invoke("save_config", { config: nextConfig }).catch(() => {});
+    }
+  };
+
+  const updateActiveProfile = (patch: Partial<ModelProfile>) => {
+    setConfig((prev) => {
+      const nextProfiles = prev.profiles.map((p) =>
+        p.id === prev.active_profile_id ? { ...p, ...patch } : p
+      );
+      return {
+        ...prev,
+        ...("base_url" in patch ? { base_url: patch.base_url! } : {}),
+        ...("api_key" in patch ? { api_key: patch.api_key! } : {}),
+        ...("model" in patch ? { model: patch.model! } : {}),
+        ...("keep_alive" in patch ? { keep_alive: patch.keep_alive! } : {}),
+        ...("disable_thinking" in patch ? { disable_thinking: patch.disable_thinking! } : {}),
+        profiles: nextProfiles
+      };
+    });
+  };
+
+  const handleAddProfile = () => {
+    const id = `custom-${Date.now()}`;
+    const nextProfile: ModelProfile = {
+      id,
+      name: `自定义方案 ${config.profiles.length + 1}`,
+      base_url: "https://api.openai.com/v1",
+      api_key: "",
+      model: "gpt-4o-mini",
+      keep_alive: "",
+      disable_thinking: false
+    };
+    setConfig((prev) => ({
+      ...prev,
+      active_profile_id: id,
+      base_url: nextProfile.base_url,
+      api_key: nextProfile.api_key,
+      model: nextProfile.model,
+      keep_alive: nextProfile.keep_alive,
+      disable_thinking: nextProfile.disable_thinking,
+      profiles: [...prev.profiles, nextProfile]
+    }));
+    setModels([]);
+    setModelsStatus(null);
+    setSettingsError(null);
+  };
+
+  const handleDeleteActiveProfile = () => {
+    if (config.profiles.length <= 1) return;
+    const remaining = config.profiles.filter((p) => p.id !== config.active_profile_id);
+    const fallback = remaining[0];
+    setConfig((prev) => ({
+      ...prev,
+      active_profile_id: fallback.id,
+      base_url: fallback.base_url,
+      api_key: fallback.api_key,
+      model: fallback.model,
+      keep_alive: fallback.keep_alive,
+      disable_thinking: fallback.disable_thinking,
+      profiles: remaining
+    }));
+    setModels([]);
+    setModelsStatus(null);
+    setSettingsError(null);
+  };
+
   const handleImportClipboard = async () => {
     try {
       const text = await readText();
@@ -242,7 +348,7 @@ export default function App() {
       } else {
         setModelsStatus(`已加载 ${list.length} 个模型`);
         if (!list.includes(config.model)) {
-          setConfig((prev) => ({ ...prev, model: list[0] }));
+          updateActiveProfile({ model: list[0] });
         }
       }
     } catch (err) {
@@ -344,23 +450,64 @@ export default function App() {
         <div className="settings-panel">
           {settingsError && <div className="error">{settingsError}</div>}
 
+          <div className="field">
+            <div className="field-header">
+              <span>模型配置方案（各方案独立保存 URL 与 API Key）</span>
+              <div className="actions">
+                <button type="button" className="btn mini" onClick={handleAddProfile}>
+                  + 新建方案
+                </button>
+                {config.profiles.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn mini"
+                    onClick={handleDeleteActiveProfile}
+                  >
+                    删除当前
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="preset-row">
+              {config.profiles.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`preset-btn ${p.id === config.active_profile_id ? "active" : ""}`}
+                  onClick={() => selectProfile(p.id, false)}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="field-row">
+            <label className="field" style={{ maxWidth: 165 }}>
+              <span>方案名称</span>
+              <input
+                className="field-input"
+                value={activeProfile?.name ?? ""}
+                onChange={(e) => updateActiveProfile({ name: e.target.value })}
+              />
+            </label>
             <label className="field">
               <span>API Base URL</span>
               <input
                 className="field-input"
                 value={config.base_url}
-                onChange={(e) => setConfig({ ...config, base_url: e.target.value })}
+                onChange={(e) => updateActiveProfile({ base_url: e.target.value })}
                 placeholder="http://127.0.0.1:11434/v1"
               />
             </label>
-            <label className="field" style={{ maxWidth: 160 }}>
+            <label className="field" style={{ maxWidth: 145 }}>
               <span>API Key</span>
               <input
                 type="password"
                 className="field-input"
                 value={config.api_key}
-                onChange={(e) => setConfig({ ...config, api_key: e.target.value })}
+                onChange={(e) => updateActiveProfile({ api_key: e.target.value })}
+                placeholder="云端服务必填"
               />
             </label>
           </div>
@@ -368,7 +515,7 @@ export default function App() {
           <div className="field-row">
             <div className="field">
               <div className="field-header">
-                <span>模型名称（Ollama / LM Studio）</span>
+                <span>模型名称（可点右侧测试并自动拉取列表）</span>
                 <button
                   className="btn mini"
                   disabled={loadingModels}
@@ -381,8 +528,8 @@ export default function App() {
                 className="field-input"
                 list="available-models"
                 value={config.model}
-                onChange={(e) => setConfig({ ...config, model: e.target.value })}
-                placeholder="例如 qwen3.5-9b:latest"
+                onChange={(e) => updateActiveProfile({ model: e.target.value })}
+                placeholder="例如 qwen3.5-9b:8k"
               />
               <datalist id="available-models">
                 {models.map((m) => (
@@ -392,13 +539,13 @@ export default function App() {
               {modelsStatus && <span className="hint-ok">{modelsStatus}</span>}
             </div>
 
-            <label className="field" style={{ maxWidth: 140 }}>
-              <span>Keep-Alive</span>
+            <label className="field" style={{ maxWidth: 135 }}>
+              <span>Keep-Alive (Ollama)</span>
               <input
                 className="field-input"
                 value={config.keep_alive}
-                onChange={(e) => setConfig({ ...config, keep_alive: e.target.value })}
-                placeholder="30m 或 -1"
+                onChange={(e) => updateActiveProfile({ keep_alive: e.target.value })}
+                placeholder="云端API可留空"
               />
             </label>
           </div>
@@ -451,9 +598,9 @@ export default function App() {
             <input
               type="checkbox"
               checked={config.disable_thinking}
-              onChange={(e) => setConfig({ ...config, disable_thinking: e.target.checked })}
+              onChange={(e) => updateActiveProfile({ disable_thinking: e.target.checked })}
             />
-            <span>关闭思考链（适配 Qwen3 / Qwen3.5，压低首字延迟并过滤 &lt;think&gt;）</span>
+            <span>关闭思考链（适配本地 Ollama / Strata Qwen3·4 并过滤 &lt;think&gt;）</span>
           </label>
 
           <label className="checkbox-field">
@@ -498,12 +645,26 @@ export default function App() {
           />
           {error && <div className="error">连接失败：{error}</div>}
           <div className="preview">
-            {output || (loading ? "本地模型流式增强中..." : "增强结果将在这里实时流式呈现")}
+            {output || (loading ? "本地/云端模型流式增强中..." : "增强结果将在这里实时流式呈现")}
           </div>
           <div className="footer">
-            <span className="status-text" title={`当前模型: ${config.model} · 热键: ${config.hotkey}`}>
-              {config.model} · {config.hotkey} · Ctrl+Enter 增强 · Esc 隐藏
-            </span>
+            <div className="footer-left">
+              <select
+                className="profile-select"
+                value={config.active_profile_id}
+                onChange={(e) => selectProfile(e.target.value, true)}
+                title={`当前接口: ${config.base_url} · 热键: ${config.hotkey}`}
+              >
+                {config.profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.model})
+                  </option>
+                ))}
+              </select>
+              <span className="status-text" title={`热键: ${config.hotkey}`}>
+                {config.hotkey} · Ctrl+Enter 增强 · Esc 隐藏
+              </span>
+            </div>
             <div className="actions">
               {(input || output || error) && !loading && (
                 <button className="btn" onClick={handleClear}>

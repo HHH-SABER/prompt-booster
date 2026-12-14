@@ -46,9 +46,16 @@ pub async fn enhance_prompt(
     let cancel_rx = cancel_state.tx.subscribe();
 
     let sys_prompt = prompts::get_system_prompt(&mode);
-    if let Err(err) =
-        openai_compat::stream_enhance(&config, sys_prompt, &input, req_id, cancel_rx, on_event.clone())
-            .await
+    let wrapped_input = prompts::format_user_message(&input);
+    if let Err(err) = openai_compat::stream_enhance(
+        &config,
+        sys_prompt,
+        &wrapped_input,
+        req_id,
+        cancel_rx,
+        on_event.clone(),
+    )
+    .await
     {
         let _ = on_event.send(openai_compat::StreamEvent::Error(err.clone()));
         return Err(err);

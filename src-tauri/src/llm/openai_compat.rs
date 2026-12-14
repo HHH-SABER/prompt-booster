@@ -230,13 +230,11 @@ where
         ]
     });
 
-    if is_ollama_endpoint(&cfg.base_url) {
-        if !cfg.keep_alive.trim().is_empty() {
-            body["keep_alive"] = serde_json::json!(cfg.keep_alive.trim());
-        }
-        if cfg.disable_thinking {
-            body["reasoning_effort"] = serde_json::json!("none");
-        }
+    if is_ollama_endpoint(&cfg.base_url) && !cfg.keep_alive.trim().is_empty() {
+        body["keep_alive"] = serde_json::json!(cfg.keep_alive.trim());
+    }
+    if cfg.disable_thinking && is_loopback_endpoint(&cfg.base_url) {
+        body["reasoning_effort"] = serde_json::json!("none");
     }
 
     let mut req = client.post(&url).json(&body);
