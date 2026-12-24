@@ -1,5 +1,7 @@
 pub mod commands;
 pub mod config;
+mod discovery;
+mod stt;
 pub mod llm;
 pub mod platform;
 
@@ -15,6 +17,9 @@ pub struct StreamCancelState {
 }
 
 pub struct ShortcutWarningState(pub Mutex<Option<String>>);
+
+#[derive(Default)]
+pub struct SttCancelState(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 pub fn toggle_main_window(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -39,6 +44,7 @@ pub fn run() {
             next_id: AtomicU64::new(0),
         })
         .manage(ShortcutWarningState(Mutex::new(None)))
+        .manage(SttCancelState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 无论带 --toggle 参数还是用户二次双击启动，均唤起主悬浮窗
             toggle_main_window(app);
@@ -67,7 +73,13 @@ pub fn run() {
             commands::enhance_prompt,
             commands::cancel_enhance,
             commands::list_models,
-            commands::get_shortcut_warning
+            commands::get_shortcut_warning,
+            commands::scan_local_models,
+            commands::scan_local_stt,
+            commands::install_stt_engine,
+            commands::cancel_stt_install,
+            commands::remove_stt_engine,
+            commands::transcribe_audio
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

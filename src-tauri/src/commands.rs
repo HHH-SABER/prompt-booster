@@ -1,7 +1,7 @@
-use crate::config::{self, ModelConfig};
+use crate::config::{self, ModelConfig, ModelProfile};
 use crate::llm::{openai_compat, prompts};
 use crate::platform;
-use crate::{ShortcutWarningState, StreamCancelState};
+use crate::{discovery, stt, ShortcutWarningState, SttCancelState, StreamCancelState};
 use std::sync::atomic::Ordering;
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 
@@ -81,4 +81,57 @@ pub fn get_shortcut_warning(shortcut_state: State<'_, ShortcutWarningState>) -> 
         .lock()
         .ok()
         .and_then(|guard| guard.clone())
+}
+
+#[tauri::command]
+pub async fn scan_local_models(
+    profiles: Vec<ModelProfile>,
+) -> Result<Vec<discovery::DiscoveredService>, String> {
+    Ok(discovery::scan_local_models(&profiles).await)
+}
+
+#[tauri::command]
+pub async fn scan_local_stt(config: ModelConfig) -> Result<stt::SttScanResult, String> {
+    Ok(stt::scan_local_stt(&config.stt).await)
+}
+
+#[tauri::command]
+pub async fn install_stt_engine(
+    cancel_state: State<'_, SttCancelState>,
+    engine_id: String,
+    use_cn_mirror: bool,
+    on_event: Channel<stt::SttDownloadEvent>,
+) -> Result<stt::SttScanResult, String> {
+    match stt::install_engine(
+        &engine_id,
+        use_cn_mirror,
+        cancel_state.0.clone(),
+        on_event.clone(),
+    )
+    .await
+    {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            let _ = on_event.send(stt::SttDownloadEvent::Error(err.clone()));
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cancel_stt_install(cancel_state: State<'_, SttCancelState>) {
+    cancel_state.0.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub fn remove_stt_engine(engine_id: String) -> Result<(), String> {
+    stt::remove_engine(&engine_id)
+}
+
+#[tauri::command]
+pub async fn transcribe_audio(
+    wav_base64: String,
+    config: ModelConfig,
+) -> Result<String, String> {
+    stt::transcribe_audio(&wav_base64, &config).await
 }

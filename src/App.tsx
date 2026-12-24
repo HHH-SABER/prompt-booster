@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { writeText, readText } from "@tauri-apps/plugin-clipboard-manager";
 import { useEnhanceStream } from "./hooks/useEnhanceStream";
+import { SettingsPanel } from "./components/SettingsPanel";
+import { AudioRecorder } from "./utils/audioRecorder";
 import {
   DEFAULT_CONFIG,
   DEFAULT_PROFILES,
+  DEFAULT_STT_CONFIG,
   type EnhanceMode,
   type ModelConfig,
-  type ModelProfile
+  type SettingsTab,
+  type SttScanResult
 } from "./types";
 
 const MODES: { id: EnhanceMode; label: string }[] = [
@@ -16,87 +20,6 @@ const MODES: { id: EnhanceMode; label: string }[] = [
   { id: "coding", label: "编程 Agent" },
   { id: "concise", label: "极简精炼" }
 ];
-
-const HOTKEY_PRESETS = [
-  "Alt+Shift+Space",
-  "Ctrl+Shift+Space",
-  "Ctrl+Alt+P",
-  "Alt+Q"
-];
-
-const MODIFIER_CODES = new Set([
-  "ControlLeft",
-  "ControlRight",
-  "AltLeft",
-  "AltRight",
-  "ShiftLeft",
-  "ShiftRight",
-  "MetaLeft",
-  "MetaRight"
-]);
-
-const SPECIAL_CODE_MAP: Record<string, string> = {
-  Space: "Space",
-  ArrowUp: "Up",
-  ArrowDown: "Down",
-  ArrowLeft: "Left",
-  ArrowRight: "Right",
-  Backquote: "Backquote",
-  Minus: "Minus",
-  Equal: "Equal",
-  BracketLeft: "BracketLeft",
-  BracketRight: "BracketRight",
-  Backslash: "Backslash",
-  Semicolon: "Semicolon",
-  Quote: "Quote",
-  Comma: "Comma",
-  Period: "Period",
-  Slash: "Slash",
-  Tab: "Tab",
-  Enter: "Enter",
-  Backspace: "Backspace",
-  Delete: "Delete",
-  Insert: "Insert",
-  Home: "Home",
-  End: "End",
-  PageUp: "PageUp",
-  PageDown: "PageDown"
-};
-
-function mapMainKey(code: string): string | null {
-  if (MODIFIER_CODES.has(code)) return null;
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
-  if (/^F([1-9]|1[0-2])$/.test(code)) return code;
-  return SPECIAL_CODE_MAP[code] ?? null;
-}
-
-function formatShortcutFromEvent(e: KeyboardEvent): {
-  shortcut: string | null;
-  preview: string;
-} {
-  const mods: string[] = [];
-  if (e.ctrlKey) mods.push("Ctrl");
-  if (e.altKey) mods.push("Alt");
-  if (e.shiftKey) mods.push("Shift");
-  if (e.metaKey) mods.push("Super");
-
-  const mainKey = mapMainKey(e.code);
-  if (!mainKey) {
-    return {
-      shortcut: null,
-      preview: mods.length > 0 ? `${mods.join("+")}+...` : "请按下组合键（如 Alt+Shift+Space）"
-    };
-  }
-  if (mods.length === 0) {
-    return {
-      shortcut: null,
-      preview: `需搭配 Ctrl / Alt / Shift 修饰键（不能单独使用 ${mainKey}）`
-    };
-  }
-  const combined = [...mods, mainKey].join("+");
-  return { shortcut: combined, preview: combined };
-}
 
 function normalizeConfig(loaded: Partial<ModelConfig>): ModelConfig {
   const profiles =
@@ -108,8 +31,29 @@ function normalizeConfig(loaded: Partial<ModelConfig>): ModelConfig {
     ...DEFAULT_CONFIG,
     ...loaded,
     active_profile_id: activeId,
-    profiles
+    profiles,
+    stt: {
+      ...DEFAULT_STT_CONFIG,
+      ...(loaded.stt ?? {}),
+      local_dir: typeof loaded.stt?.local_dir === "string" ? loaded.stt.local_dir : "",
+      local_kind:
+        typeof loaded.stt?.local_kind === "string" ? loaded.stt.local_kind : "",
+      scan_dirs: Array.isArray(loaded.stt?.scan_dirs)
+        ? loaded.stt.scan_dirs
+        : []
+    }
   };
+}
+
+function errorMessage(err: unknown): string {
+  if (typeof err === "string" && err.trim()) return err;
+  if (err instanceof Error && err.message) return err.message;
+  return String(err);
+}
+
+function formatVoiceSeconds(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
 }
 
 export default function App() {
@@ -117,33 +61,104 @@ export default function App() {
   const [mode, setMode] = useState<EnhanceMode>("agent");
   const [config, setConfig] = useState<ModelConfig>(DEFAULT_CONFIG);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [hotkeyPreview, setHotkeyPreview] = useState("");
   const [shortcutWarning, setShortcutWarning] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [models, setModels] = useState<string[]>([]);
-  const [modelsStatus, setModelsStatus] = useState<string | null>(null);
-  const [loadingModels, setLoadingModels] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">(
+    "idle"
+  );
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceHint, setVoiceHint] = useState<string | null>(null);
+  const [sttReady, setSttReady] = useState<boolean | null>(null);
+  const [sttGuideOpen, setSttGuideOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const configRef = useRef(config);
   const inputRef = useRef(input);
+  const modeRef = useRef(mode);
+  const sttReadyRef = useRef(sttReady);
+  const recorderRef = useRef<AudioRecorder | null>(null);
+  const voiceStateRef = useRef<"idle" | "recording" | "transcribing">("idle");
+  const voiceStartingRef = useRef(false);
+  const mountedRef = useRef(true);
   configRef.current = config;
   inputRef.current = input;
+  modeRef.current = mode;
+  sttReadyRef.current = sttReady;
 
   const { output, loading, error, enhance, cancel, reset } = useEnhanceStream();
 
+  const getRecorder = (): AudioRecorder => {
+    if (!recorderRef.current) {
+      recorderRef.current = new AudioRecorder();
+    }
+    return recorderRef.current;
+  };
+
+  const refreshSttStatus = useCallback(async () => {
+    try {
+      const result = await invoke<SttScanResult>("scan_local_stt", {
+        config: configRef.current
+      });
+      const cfg = configRef.current;
+      const ready =
+        result.managed_engines.some((e) => e.ready) ||
+        (result.discovered_local_engines?.length ?? 0) > 0 ||
+        result.detected_services.length > 0 ||
+        (cfg.stt.engine === "local-discovered" &&
+          Boolean(cfg.stt.local_dir?.trim())) ||
+        (cfg.stt.engine === "openai-compat" &&
+          Boolean(cfg.stt.base_url?.trim()));
+      setSttReady(ready);
+      sttReadyRef.current = ready;
+      return ready;
+    } catch {
+      setSttReady(null);
+      sttReadyRef.current = null;
+      return null;
+    }
+  }, []);
+
+  const cancelVoiceRecording = useCallback(() => {
+    if (recorderRef.current?.isRecording()) {
+      recorderRef.current.cancel();
+    }
+    if (voiceStateRef.current === "recording") {
+      voiceStateRef.current = "idle";
+      setVoiceState("idle");
+      setVoiceSeconds(0);
+    }
+  }, []);
+
   useEffect(() => {
+    mountedRef.current = true;
     invoke<ModelConfig>("load_config")
-      .then((loaded) => setConfig(normalizeConfig(loaded)))
-      .catch(() => {});
+      .then((loaded) => {
+        const next = normalizeConfig(loaded);
+        configRef.current = next;
+        setConfig(next);
+      })
+      .catch(() => {})
+      .finally(() => {
+        void refreshSttStatus();
+      });
     invoke<string | null>("get_shortcut_warning")
       .then((warn) => {
         if (warn) setShortcutWarning(warn);
       })
       .catch(() => {});
-  }, []);
+
+    return () => {
+      mountedRef.current = false;
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+      voiceStateRef.current = "idle";
+    };
+  }, [refreshSttStatus]);
 
   useEffect(() => {
     const unlistenPromise = listen("window-shown", async () => {
@@ -163,47 +178,138 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!recordingHotkey) return;
-    const onCaptureKeyDown = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        setRecordingHotkey(false);
-        setHotkeyPreview("");
+    if (voiceState !== "recording") return;
+    const timer = window.setInterval(() => {
+      setVoiceSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [voiceState]);
+
+  const toggleVoiceRecording = async () => {
+    if (voiceStateRef.current === "transcribing" || voiceStartingRef.current) {
+      return;
+    }
+
+    if (voiceStateRef.current === "recording") {
+      voiceStateRef.current = "transcribing";
+      setVoiceState("transcribing");
+      try {
+        const { wavBase64 } = await getRecorder().stop();
+        const activeConfig = configRef.current;
+        const text = await invoke<string>("transcribe_audio", {
+          wavBase64,
+          config: activeConfig
+        });
+        const trimmedText = text.trim();
+        if (trimmedText) {
+          const prevInput = inputRef.current.trimEnd();
+          const nextInput = prevInput
+            ? `${prevInput}\n${trimmedText}`
+            : trimmedText;
+          setInput(nextInput);
+          inputRef.current = nextInput;
+          setVoiceHint(null);
+          setSttGuideOpen(false);
+          if ((activeConfig.stt?.engine ?? "auto") === "auto") {
+            setSttReady(true);
+            sttReadyRef.current = true;
+          }
+          textareaRef.current?.focus();
+          if (activeConfig.stt?.auto_enhance) {
+            void enhance(nextInput, modeRef.current, configRef.current);
+          }
+        } else {
+          setVoiceHint("未识别到有效语音内容，请靠近麦克风后重试");
+        }
+      } catch (err) {
+        const message = errorMessage(err);
+        if (message.includes("未检测到可用本地语音模型")) {
+          setSttReady(false);
+          sttReadyRef.current = false;
+          setVoiceHint(null);
+          setSttGuideOpen(true);
+        } else {
+          setVoiceHint(message);
+        }
+      } finally {
+        voiceStateRef.current = "idle";
+        setVoiceState("idle");
+        setVoiceSeconds(0);
+      }
+      return;
+    }
+
+    const sttCfg = configRef.current.stt ?? DEFAULT_STT_CONFIG;
+    if (sttReadyRef.current === false && sttCfg.engine === "auto") {
+      setVoiceHint(null);
+      setSttGuideOpen(true);
+      void refreshSttStatus();
+      return;
+    }
+
+    voiceStartingRef.current = true;
+    setVoiceHint(null);
+    setSttGuideOpen(false);
+    try {
+      const recorder = getRecorder();
+      await recorder.start();
+      if (!mountedRef.current) {
+        recorder.cancel();
         return;
       }
-      const { shortcut, preview } = formatShortcutFromEvent(e);
-      setHotkeyPreview(preview);
-      if (shortcut) {
-        setConfig((prev) => ({ ...prev, hotkey: shortcut }));
-        setSettingsError(null);
-        setRecordingHotkey(false);
-        setHotkeyPreview("");
+      voiceStateRef.current = "recording";
+      setVoiceState("recording");
+      setVoiceSeconds(0);
+    } catch (err) {
+      if (mountedRef.current) {
+        setVoiceHint(errorMessage(err));
       }
-    };
-    const onCaptureKeyUp = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-    };
-    window.addEventListener("keydown", onCaptureKeyDown, true);
-    window.addEventListener("keyup", onCaptureKeyUp, true);
-    return () => {
-      window.removeEventListener("keydown", onCaptureKeyDown, true);
-      window.removeEventListener("keyup", onCaptureKeyUp, true);
-    };
-  }, [recordingHotkey]);
+    } finally {
+      voiceStartingRef.current = false;
+    }
+  };
+
+  const toggleVoiceRef = useRef(toggleVoiceRecording);
+  toggleVoiceRef.current = toggleVoiceRecording;
+
+  const closeSettings = useCallback(() => {
+    setRecordingHotkey(false);
+    setHotkeyPreview("");
+    setShowSettings(false);
+    setSettingsError(null);
+    void refreshSttStatus();
+  }, [refreshSttStatus]);
+
+  const openSettings = (tab?: SettingsTab) => {
+    if (tab) setSettingsTab(tab);
+    setSettingsError(null);
+    setRecordingHotkey(false);
+    setHotkeyPreview("");
+    setShowSettings(true);
+  };
 
   useEffect(() => {
     const onKeyDown = async (e: KeyboardEvent) => {
       if (recordingHotkey) return;
       if (e.key === "Escape") {
         if (showSettings) {
-          setShowSettings(false);
-          setSettingsError(null);
+          closeSettings();
           return;
         }
+        cancelVoiceRecording();
         reset();
         await invoke("hide_window");
+      } else if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        e.code === "KeyR" &&
+        !e.repeat &&
+        !showSettings
+      ) {
+        e.preventDefault();
+        void toggleVoiceRef.current();
       } else if (
         e.key === "Tab" &&
         !showSettings &&
@@ -221,10 +327,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [reset, showSettings, recordingHotkey]);
-
-  const activeProfile =
-    config.profiles.find((p) => p.id === config.active_profile_id) ?? config.profiles[0];
+  }, [reset, showSettings, recordingHotkey, closeSettings, cancelVoiceRecording]);
 
   const selectProfile = (profileId: string, persist = false) => {
     const target = config.profiles.find((p) => p.id === profileId);
@@ -239,74 +342,10 @@ export default function App() {
       disable_thinking: target.disable_thinking
     };
     setConfig(nextConfig);
-    setModels([]);
-    setModelsStatus(null);
     setSettingsError(null);
     if (persist) {
       invoke("save_config", { config: nextConfig }).catch(() => {});
     }
-  };
-
-  const updateActiveProfile = (patch: Partial<ModelProfile>) => {
-    setConfig((prev) => {
-      const nextProfiles = prev.profiles.map((p) =>
-        p.id === prev.active_profile_id ? { ...p, ...patch } : p
-      );
-      return {
-        ...prev,
-        ...("base_url" in patch ? { base_url: patch.base_url! } : {}),
-        ...("api_key" in patch ? { api_key: patch.api_key! } : {}),
-        ...("model" in patch ? { model: patch.model! } : {}),
-        ...("keep_alive" in patch ? { keep_alive: patch.keep_alive! } : {}),
-        ...("disable_thinking" in patch ? { disable_thinking: patch.disable_thinking! } : {}),
-        profiles: nextProfiles
-      };
-    });
-  };
-
-  const handleAddProfile = () => {
-    const id = `custom-${Date.now()}`;
-    const nextProfile: ModelProfile = {
-      id,
-      name: `自定义方案 ${config.profiles.length + 1}`,
-      base_url: "https://api.openai.com/v1",
-      api_key: "",
-      model: "gpt-4o-mini",
-      keep_alive: "",
-      disable_thinking: false
-    };
-    setConfig((prev) => ({
-      ...prev,
-      active_profile_id: id,
-      base_url: nextProfile.base_url,
-      api_key: nextProfile.api_key,
-      model: nextProfile.model,
-      keep_alive: nextProfile.keep_alive,
-      disable_thinking: nextProfile.disable_thinking,
-      profiles: [...prev.profiles, nextProfile]
-    }));
-    setModels([]);
-    setModelsStatus(null);
-    setSettingsError(null);
-  };
-
-  const handleDeleteActiveProfile = () => {
-    if (config.profiles.length <= 1) return;
-    const remaining = config.profiles.filter((p) => p.id !== config.active_profile_id);
-    const fallback = remaining[0];
-    setConfig((prev) => ({
-      ...prev,
-      active_profile_id: fallback.id,
-      base_url: fallback.base_url,
-      api_key: fallback.api_key,
-      model: fallback.model,
-      keep_alive: fallback.keep_alive,
-      disable_thinking: fallback.disable_thinking,
-      profiles: remaining
-    }));
-    setModels([]);
-    setModelsStatus(null);
-    setSettingsError(null);
   };
 
   const handleImportClipboard = async () => {
@@ -327,57 +366,31 @@ export default function App() {
   const handleCopyAndHide = async () => {
     if (!output) return;
     await writeText(output);
+    cancelVoiceRecording();
     await invoke("hide_window");
   };
 
   const handleClear = () => {
     setInput("");
+    setVoiceHint(null);
     reset();
     textareaRef.current?.focus();
   };
 
-  const handleFetchModels = async () => {
-    setLoadingModels(true);
-    setModelsStatus(null);
-    setSettingsError(null);
-    try {
-      const list = await invoke<string[]>("list_models", { config });
-      setModels(list);
-      if (list.length === 0) {
-        setModelsStatus("已连通服务，但未发现可用模型");
-      } else {
-        setModelsStatus(`已加载 ${list.length} 个模型`);
-        if (!list.includes(config.model)) {
-          updateActiveProfile({ model: list[0] });
-        }
-      }
-    } catch (err) {
-      setSettingsError(typeof err === "string" ? err : String(err));
-    } finally {
-      setLoadingModels(false);
-    }
+  const handlePersistConfig = async (next: ModelConfig): Promise<void> => {
+    configRef.current = next;
+    setConfig(next);
+    await invoke("save_config", { config: next });
   };
 
   const handleSaveConfig = async () => {
     setSettingsError(null);
     setRecordingHotkey(false);
-    try {
-      await invoke("save_config", { config });
-      setShortcutWarning(null);
-      setShowSettings(false);
-    } catch (err) {
-      setSettingsError(typeof err === "string" ? err : String(err));
-    }
-  };
-
-  const toggleRecordingHotkey = () => {
-    if (recordingHotkey) {
-      setRecordingHotkey(false);
-      setHotkeyPreview("");
-    } else {
-      setHotkeyPreview("请直接按下组合键（Esc 取消）...");
-      setRecordingHotkey(true);
-    }
+    setHotkeyPreview("");
+    await invoke("save_config", { config: configRef.current });
+    setShortcutWarning(null);
+    setShowSettings(false);
+    void refreshSttStatus();
   };
 
   return (
@@ -391,8 +404,7 @@ export default function App() {
               onClick={() => {
                 setMode(m.id);
                 if (showSettings) {
-                  setRecordingHotkey(false);
-                  setShowSettings(false);
+                  closeSettings();
                 }
               }}
             >
@@ -409,9 +421,11 @@ export default function App() {
           <button
             className="btn"
             onClick={() => {
-              setSettingsError(null);
-              setRecordingHotkey(false);
-              setShowSettings((v) => !v);
+              if (showSettings) {
+                closeSettings();
+              } else {
+                openSettings();
+              }
             }}
           >
             {showSettings ? "返回" : "设置"}
@@ -419,7 +433,10 @@ export default function App() {
           <button
             className="btn icon-btn"
             title="隐藏到托盘 (Esc)"
-            onClick={() => invoke("hide_window")}
+            onClick={async () => {
+              cancelVoiceRecording();
+              await invoke("hide_window");
+            }}
           >
             ×
           </button>
@@ -432,10 +449,7 @@ export default function App() {
           <div className="actions">
             <button
               className="btn mini"
-              onClick={() => {
-                setSettingsError(null);
-                setShowSettings(true);
-              }}
+              onClick={() => openSettings("general")}
             >
               去修改
             </button>
@@ -446,187 +460,47 @@ export default function App() {
         </div>
       )}
 
-      {showSettings ? (
-        <div className="settings-panel">
-          {settingsError && <div className="error">{settingsError}</div>}
-
-          <div className="field">
-            <div className="field-header">
-              <span>模型配置方案（各方案独立保存 URL 与 API Key）</span>
-              <div className="actions">
-                <button type="button" className="btn mini" onClick={handleAddProfile}>
-                  + 新建方案
-                </button>
-                {config.profiles.length > 1 && (
-                  <button
-                    type="button"
-                    className="btn mini"
-                    onClick={handleDeleteActiveProfile}
-                  >
-                    删除当前
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="preset-row">
-              {config.profiles.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`preset-btn ${p.id === config.active_profile_id ? "active" : ""}`}
-                  onClick={() => selectProfile(p.id, false)}
-                >
-                  {p.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="field-row">
-            <label className="field" style={{ maxWidth: 165 }}>
-              <span>方案名称</span>
-              <input
-                className="field-input"
-                value={activeProfile?.name ?? ""}
-                onChange={(e) => updateActiveProfile({ name: e.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span>API Base URL</span>
-              <input
-                className="field-input"
-                value={config.base_url}
-                onChange={(e) => updateActiveProfile({ base_url: e.target.value })}
-                placeholder="http://127.0.0.1:11434/v1"
-              />
-            </label>
-            <label className="field" style={{ maxWidth: 145 }}>
-              <span>API Key</span>
-              <input
-                type="password"
-                className="field-input"
-                value={config.api_key}
-                onChange={(e) => updateActiveProfile({ api_key: e.target.value })}
-                placeholder="云端服务必填"
-              />
-            </label>
-          </div>
-
-          <div className="field-row">
-            <div className="field">
-              <div className="field-header">
-                <span>模型名称（可点右侧测试并自动拉取列表）</span>
-                <button
-                  className="btn mini"
-                  disabled={loadingModels}
-                  onClick={handleFetchModels}
-                >
-                  {loadingModels ? "拉取中..." : "刷新/测试连接"}
-                </button>
-              </div>
-              <input
-                className="field-input"
-                list="available-models"
-                value={config.model}
-                onChange={(e) => updateActiveProfile({ model: e.target.value })}
-                placeholder="例如 qwen3.5-9b:8k"
-              />
-              <datalist id="available-models">
-                {models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-              {modelsStatus && <span className="hint-ok">{modelsStatus}</span>}
-            </div>
-
-            <label className="field" style={{ maxWidth: 135 }}>
-              <span>Keep-Alive (Ollama)</span>
-              <input
-                className="field-input"
-                value={config.keep_alive}
-                onChange={(e) => updateActiveProfile({ keep_alive: e.target.value })}
-                placeholder="云端API可留空"
-              />
-            </label>
-          </div>
-
-          <div className="field">
-            <div className="field-header">
-              <span>全局快捷键（点击录制或点选常用组合）</span>
-              <button
-                type="button"
-                className={`btn mini ${recordingHotkey ? "danger" : "primary"}`}
-                onClick={toggleRecordingHotkey}
-              >
-                {recordingHotkey ? "取消录制" : "按键录制"}
-              </button>
-            </div>
-            <div
-              className={`hotkey-recorder ${recordingHotkey ? "recording" : ""}`}
-              onClick={() => {
-                if (!recordingHotkey) toggleRecordingHotkey();
-              }}
-              title="点击后直接按下目标组合键"
-            >
-              <span>
-                {recordingHotkey ? hotkeyPreview : config.hotkey || "未设置"}
-              </span>
-              <span className="hotkey-tip">
-                {recordingHotkey ? "按下组合键确认 · Esc 取消" : "点击录制"}
-              </span>
-            </div>
-            <div className="preset-row">
-              {HOTKEY_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`preset-btn ${config.hotkey === preset ? "active" : ""}`}
-                  onClick={() => {
-                    setRecordingHotkey(false);
-                    setHotkeyPreview("");
-                    setSettingsError(null);
-                    setConfig({ ...config, hotkey: preset });
-                  }}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={config.disable_thinking}
-              onChange={(e) => updateActiveProfile({ disable_thinking: e.target.checked })}
-            />
-            <span>关闭思考链（适配本地 Ollama / Strata Qwen3·4 并过滤 &lt;think&gt;）</span>
-          </label>
-
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={config.auto_read_clipboard}
-              onChange={(e) => setConfig({ ...config, auto_read_clipboard: e.target.checked })}
-            />
-            <span>热键唤起且输入框为空时，自动读取剪贴板文本</span>
-          </label>
-
-          <div className="settings-footer">
+      {sttGuideOpen && !showSettings && (
+        <div className="warning-banner">
+          <span>未检测到可用本地语音模型</span>
+          <div className="actions">
             <button
-              className="btn"
+              className="btn mini primary"
               onClick={() => {
-                setRecordingHotkey(false);
-                setShowSettings(false);
+                setSttGuideOpen(false);
+                openSettings("stt");
               }}
             >
-              取消
+              一键去下载/扫描
             </button>
-            <button className="btn primary" onClick={handleSaveConfig}>
-              保存配置
+            <button
+              className="btn mini"
+              onClick={() => setSttGuideOpen(false)}
+            >
+              忽略
             </button>
           </div>
         </div>
+      )}
+
+      {showSettings ? (
+        <SettingsPanel
+          config={config}
+          setConfig={setConfig}
+          initialTab={settingsTab}
+          onSave={handleSaveConfig}
+          onCancel={closeSettings}
+          onPersistConfig={handlePersistConfig}
+          settingsError={settingsError}
+          setSettingsError={setSettingsError}
+          recordingHotkey={recordingHotkey}
+          setRecordingHotkey={setRecordingHotkey}
+          hotkeyPreview={hotkeyPreview}
+          setHotkeyPreview={setHotkeyPreview}
+          onRefreshSttStatus={() => {
+            void refreshSttStatus();
+          }}
+        />
       ) : (
         <>
           <textarea
@@ -643,6 +517,19 @@ export default function App() {
               }
             }}
           />
+          {voiceHint && (
+            <div className="voice-hint">
+              <span>{voiceHint}</span>
+              <button
+                type="button"
+                className="voice-hint-close"
+                title="关闭提示"
+                onClick={() => setVoiceHint(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
           {error && <div className="error">连接失败：{error}</div>}
           <div className="preview">
             {output || (loading ? "本地/云端模型流式增强中..." : "增强结果将在这里实时流式呈现")}
@@ -662,10 +549,32 @@ export default function App() {
                 ))}
               </select>
               <span className="status-text" title={`热键: ${config.hotkey}`}>
-                {config.hotkey} · Ctrl+Enter 增强 · Esc 隐藏
+                {config.hotkey} · Ctrl+Enter 增强 · Alt+R 语音
               </span>
             </div>
             <div className="actions">
+              <button
+                type="button"
+                className={`mic-btn ${voiceState === "recording" ? "recording" : ""}`}
+                disabled={voiceState === "transcribing"}
+                data-stt-ready={
+                  sttReady === null ? undefined : sttReady ? "ready" : "missing"
+                }
+                title={
+                  voiceState === "recording"
+                    ? "停止录音并转写 (Alt+R)"
+                    : voiceState === "transcribing"
+                      ? "正在转写语音..."
+                      : "语音输入 (Alt+R)"
+                }
+                onClick={() => void toggleVoiceRecording()}
+              >
+                {voiceState === "recording"
+                  ? `停止 ${formatVoiceSeconds(voiceSeconds)}`
+                  : voiceState === "transcribing"
+                    ? "转写中..."
+                    : "语音"}
+              </button>
               {(input || output || error) && !loading && (
                 <button className="btn" onClick={handleClear}>
                   清空

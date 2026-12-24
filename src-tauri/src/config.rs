@@ -116,6 +116,69 @@ pub fn default_profiles() -> Vec<ModelProfile> {
     ]
 }
 
+fn default_stt_engine() -> String {
+    "auto".to_string()
+}
+
+fn default_stt_base_url() -> String {
+    "http://127.0.0.1:8000/v1".to_string()
+}
+
+fn default_stt_model() -> String {
+    "whisper-1".to_string()
+}
+
+fn default_stt_language() -> String {
+    "auto".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SttConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 引擎标识："auto" | "sensevoice-local" | "whisper-local" | "openai-compat" | "local-discovered"
+    #[serde(default = "default_stt_engine")]
+    pub engine: String,
+    #[serde(default = "default_stt_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_stt_model")]
+    pub model: String,
+    #[serde(default = "default_stt_language")]
+    pub language: String,
+    #[serde(default)]
+    pub auto_enhance: bool,
+    #[serde(default = "default_true")]
+    pub use_cn_mirror: bool,
+    #[serde(default)]
+    pub local_dir: String,
+    /// 本机已部署引擎类型："funasr-gguf" | "qwen3-asr" | "sherpa-onnx" | "whisper-cpp"
+    #[serde(default)]
+    pub local_kind: String,
+    #[serde(default)]
+    pub scan_dirs: Vec<String>,
+}
+
+impl Default for SttConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            engine: default_stt_engine(),
+            base_url: default_stt_base_url(),
+            api_key: String::new(),
+            model: default_stt_model(),
+            language: default_stt_language(),
+            auto_enhance: false,
+            use_cn_mirror: true,
+            local_dir: String::new(),
+            local_kind: String::new(),
+            scan_dirs: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelConfig {
@@ -137,6 +200,8 @@ pub struct ModelConfig {
     pub active_profile_id: String,
     #[serde(default = "default_profiles")]
     pub profiles: Vec<ModelProfile>,
+    #[serde(default)]
+    pub stt: SttConfig,
 }
 
 impl Default for ModelConfig {
@@ -151,6 +216,7 @@ impl Default for ModelConfig {
             disable_thinking: true,
             active_profile_id: default_active_profile_id(),
             profiles: default_profiles(),
+            stt: SttConfig::default(),
         }
     }
 }
@@ -215,5 +281,66 @@ mod tests {
         let norm = normalize_loaded(parsed);
         assert_eq!(norm.profiles.len(), 6);
         assert_eq!(norm.active_profile_id, "ollama-local");
+        assert_eq!(norm.stt, SttConfig::default());
+    }
+
+    #[test]
+    fn test_stt_default_values() {
+        let stt = SttConfig::default();
+        assert!(stt.enabled);
+        assert_eq!(stt.engine, "auto");
+        assert_eq!(stt.base_url, "http://127.0.0.1:8000/v1");
+        assert_eq!(stt.api_key, "");
+        assert_eq!(stt.model, "whisper-1");
+        assert_eq!(stt.language, "auto");
+        assert!(!stt.auto_enhance);
+        assert!(stt.use_cn_mirror);
+        assert_eq!(stt.local_dir, "");
+        assert_eq!(stt.local_kind, "");
+        assert!(stt.scan_dirs.is_empty());
+    }
+
+    #[test]
+    fn test_legacy_stt_json_without_local_fields_compat() {
+        let json = r#"{
+            "stt": {
+                "enabled": true,
+                "engine": "auto",
+                "base_url": "http://127.0.0.1:8000/v1",
+                "language": "zh",
+                "use_cn_mirror": false
+            }
+        }"#;
+        let parsed: ModelConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.stt.engine, "auto");
+        assert_eq!(parsed.stt.language, "zh");
+        assert!(!parsed.stt.use_cn_mirror);
+        assert_eq!(parsed.stt.local_dir, "");
+        assert_eq!(parsed.stt.local_kind, "");
+        assert!(parsed.stt.scan_dirs.is_empty());
+    }
+
+    #[test]
+    fn test_legacy_json_without_stt_populates_defaults() {
+        let legacy_json = r#"{
+            "base_url": "http://127.0.0.1:1234/v1",
+            "api_key": "lm-studio",
+            "model": "qwen2.5",
+            "profiles": []
+        }"#;
+        let parsed: ModelConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.stt, SttConfig::default());
+        assert_eq!(parsed.base_url, "http://127.0.0.1:1234/v1");
+    }
+
+    #[test]
+    fn test_stt_partial_fields_fill_defaults() {
+        let json = r#"{"stt": {"engine": "sensevoice-local", "language": "zh"}}"#;
+        let parsed: ModelConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.stt.engine, "sensevoice-local");
+        assert_eq!(parsed.stt.language, "zh");
+        assert!(parsed.stt.enabled);
+        assert_eq!(parsed.stt.base_url, "http://127.0.0.1:8000/v1");
+        assert!(parsed.stt.use_cn_mirror);
     }
 }
