@@ -7,6 +7,7 @@ import {
   type ManagedSttEngine,
   type ModelConfig,
   type ModelProfile,
+  type OutputLanguage,
   type SettingsTab,
   type SttConfig,
   type SttDownloadEvent,
@@ -153,7 +154,8 @@ function profileTopLevelFields(profile: ModelProfile) {
     api_key: profile.api_key,
     model: profile.model,
     keep_alive: profile.keep_alive,
-    disable_thinking: profile.disable_thinking
+    disable_thinking: profile.disable_thinking,
+    output_lang: profile.output_lang ?? "auto"
   };
 }
 
@@ -319,7 +321,8 @@ export function SettingsPanel({
       api_key: "",
       model: "gpt-4o-mini",
       keep_alive: "",
-      disable_thinking: false
+      disable_thinking: false,
+      output_lang: "auto"
     };
     setConfig((prev) => ({
       ...activateProfile(prev, [...prev.profiles, nextProfile], nextProfile)
@@ -424,7 +427,8 @@ export function SettingsPanel({
         api_key: service.api_key,
         model: modelId,
         keep_alive: service.keep_alive,
-        disable_thinking: true
+        disable_thinking: true,
+        output_lang: "auto"
       };
       nextProfiles = [...prev.profiles, target];
     }
@@ -911,6 +915,23 @@ export function SettingsPanel({
               }
             />
             <span>关闭思考链（适配本地 Ollama / Strata Qwen3·4 并过滤 &lt;think&gt;）</span>
+          </label>
+
+          <label className="field">
+            <span>该方案默认输出语言（切换方案时自动生效）</span>
+            <select
+              className="field-input"
+              value={config.output_lang ?? "auto"}
+              onChange={(e) =>
+                updateActiveProfile({
+                  output_lang: e.target.value as OutputLanguage
+                })
+              }
+            >
+              <option value="auto">自动（跟随输入语言）</option>
+              <option value="en">强制英文（EN，适合 Muse 等英文偏强模型）</option>
+              <option value="zh">强制简体中文（中）</option>
+            </select>
           </label>
         </>
       )}

@@ -71,6 +71,7 @@ pub fn run() {
             commands::save_config,
             commands::hide_window,
             commands::enhance_prompt,
+            commands::translate_text,
             commands::cancel_enhance,
             commands::list_models,
             commands::get_shortcut_warning,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { writeText, readText } from "@tauri-apps/plugin-clipboard-manager";
 import { useEnhanceStream } from "./hooks/useEnhanceStream";
@@ -11,7 +11,9 @@ import {
   DEFAULT_STT_CONFIG,
   type EnhanceMode,
   type ModelConfig,
+  type OutputLanguage,
   type SettingsTab,
+  type StreamEvent,
   type SttScanResult
 } from "./types";
 
@@ -21,15 +23,34 @@ const MODES: { id: EnhanceMode; label: string }[] = [
   { id: "concise", label: "极简精炼" }
 ];
 
+const OUTPUT_LANGS: { id: OutputLanguage; label: string; title: string }[] = [
+  { id: "auto", label: "自动", title: "跟随输入语言输出" },
+  { id: "en", label: "EN", title: "强制输出英文提示词（推荐 Muse 1.5 等英文偏强模型）" },
+  { id: "zh", label: "中", title: "强制输出简体中文提示词" }
+];
+
+function normalizeOutputLang(value: unknown): OutputLanguage {
+  return value === "en" || value === "zh" ? value : "auto";
+}
+
 function normalizeConfig(loaded: Partial<ModelConfig>): ModelConfig {
-  const profiles =
+  const rawProfiles =
     Array.isArray(loaded.profiles) && loaded.profiles.length > 0
       ? loaded.profiles
       : DEFAULT_PROFILES;
+  const profiles = rawProfiles.map((p) => ({
+    ...p,
+    output_lang: normalizeOutputLang(p.output_lang)
+  }));
   const activeId = loaded.active_profile_id || profiles[0].id;
+  const activeProfile =
+    profiles.find((p) => p.id === activeId) ?? profiles[0];
   return {
     ...DEFAULT_CONFIG,
     ...loaded,
+    output_lang: normalizeOutputLang(
+      loaded.output_lang ?? activeProfile?.output_lang
+    ),
     active_profile_id: activeId,
     profiles,
     stt: {
@@ -76,6 +97,12 @@ export default function App() {
   const [sttReady, setSttReady] = useState<boolean | null>(null);
   const [sttGuideOpen, setSttGuideOpen] = useState(false);
 
+  const [prevInput, setPrevInput] = useState<string | null>(null);
+  const [inputTranslating, setInputTranslating] = useState(false);
+  const [inputTranslateError, setInputTranslateError] = useState<string | null>(
+    null
+  );
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const configRef = useRef(config);
   const inputRef = useRef(input);
@@ -84,13 +111,25 @@ export default function App() {
   const recorderRef = useRef<AudioRecorder | null>(null);
   const voiceStateRef = useRef<"idle" | "recording" | "transcribing">("idle");
   const voiceStartingRef = useRef(false);
+  const inputTranslateReqIdRef = useRef(0);
   const mountedRef = useRef(true);
   configRef.current = config;
   inputRef.current = input;
   modeRef.current = mode;
   sttReadyRef.current = sttReady;
 
-  const { output, loading, error, enhance, cancel, reset } = useEnhanceStream();
+  const {
+    output,
+    loading,
+    activeAction,
+    error,
+    prevOutput,
+    enhance,
+    translateOutput,
+    restoreOutput,
+    cancel,
+    reset
+  } = useEnhanceStream();
 
   const getRecorder = (): AudioRecorder => {
     if (!recorderRef.current) {
@@ -329,6 +368,95 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [reset, showSettings, recordingHotkey, closeSettings, cancelVoiceRecording]);
 
+  const cancelInputTranslate = useCallback(() => {
+    inputTranslateReqIdRef.current++;
+    setInputTranslating(false);
+  }, []);
+
+  const stopAllStreams = useCallback(() => {
+    cancelInputTranslate();
+    cancel();
+  }, [cancel, cancelInputTranslate]);
+
+  const handleTranslateInput = async (targetLang: "en" | "zh") => {
+    const current = inputRef.current;
+    const trimmed = current.trim();
+    if (!trimmed || loading || inputTranslating) return;
+
+    const reqId = ++inputTranslateReqIdRef.current;
+    setPrevInput(current);
+    setInputTranslateError(null);
+    setInputTranslating(true);
+    setInput("");
+    inputRef.current = "";
+
+    let acc = "";
+    const channel = new Channel<StreamEvent>();
+    channel.onmessage = (msg) => {
+      if (reqId !== inputTranslateReqIdRef.current) return;
+      if (msg.event === "Delta") {
+        acc += msg.data;
+        setInput(acc);
+        inputRef.current = acc;
+      } else if (msg.event === "Done") {
+        setInputTranslating(false);
+      } else if (msg.event === "Error") {
+        setInputTranslateError(msg.data);
+        setInputTranslating(false);
+        if (!acc) {
+          setInput(current);
+          inputRef.current = current;
+        }
+      }
+    };
+
+    try {
+      await invoke("translate_text", {
+        text: trimmed,
+        targetLang,
+        config: configRef.current,
+        onEvent: channel
+      });
+    } catch (err) {
+      if (reqId === inputTranslateReqIdRef.current) {
+        setInputTranslateError(errorMessage(err));
+        if (!acc) {
+          setInput(current);
+          inputRef.current = current;
+        }
+      }
+    } finally {
+      if (reqId === inputTranslateReqIdRef.current) {
+        setInputTranslating(false);
+      }
+    }
+  };
+
+  const handleRestoreInput = () => {
+    if (prevInput === null) return;
+    cancelInputTranslate();
+    setInput(prevInput);
+    inputRef.current = prevInput;
+    setPrevInput(null);
+    setInputTranslateError(null);
+    textareaRef.current?.focus();
+  };
+
+  const handleOutputLangChange = (lang: OutputLanguage) => {
+    const prev = configRef.current;
+    const nextProfiles = prev.profiles.map((p) =>
+      p.id === prev.active_profile_id ? { ...p, output_lang: lang } : p
+    );
+    const nextConfig: ModelConfig = {
+      ...prev,
+      output_lang: lang,
+      profiles: nextProfiles
+    };
+    configRef.current = nextConfig;
+    setConfig(nextConfig);
+    invoke("save_config", { config: nextConfig }).catch(() => {});
+  };
+
   const selectProfile = (profileId: string, persist = false) => {
     const target = config.profiles.find((p) => p.id === profileId);
     if (!target) return;
@@ -339,8 +467,10 @@ export default function App() {
       api_key: target.api_key,
       model: target.model,
       keep_alive: target.keep_alive,
-      disable_thinking: target.disable_thinking
+      disable_thinking: target.disable_thinking,
+      output_lang: normalizeOutputLang(target.output_lang)
     };
+    configRef.current = nextConfig;
     setConfig(nextConfig);
     setSettingsError(null);
     if (persist) {
@@ -371,7 +501,11 @@ export default function App() {
   };
 
   const handleClear = () => {
+    cancelInputTranslate();
     setInput("");
+    inputRef.current = "";
+    setPrevInput(null);
+    setInputTranslateError(null);
     setVoiceHint(null);
     reset();
     textareaRef.current?.focus();
@@ -503,17 +637,56 @@ export default function App() {
         />
       ) : (
         <>
+          <div className="pane-toolbar">
+            <span className="pane-label">
+              {inputTranslating ? "正在翻译输入..." : "输入提示词"}
+            </span>
+            <div className="pane-actions">
+              {prevInput !== null && !inputTranslating && (
+                <button
+                  type="button"
+                  className="btn mini"
+                  title="还原翻译前的输入原文"
+                  onClick={handleRestoreInput}
+                >
+                  还原
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn mini"
+                disabled={!input.trim() || loading || inputTranslating}
+                title="将输入提示词保真翻译为英文（保留代码/路径/占位符）"
+                onClick={() => void handleTranslateInput("en")}
+              >
+                译英
+              </button>
+              <button
+                type="button"
+                className="btn mini"
+                disabled={!input.trim() || loading || inputTranslating}
+                title="将输入提示词保真翻译为简体中文（保留代码/路径/占位符）"
+                onClick={() => void handleTranslateInput("zh")}
+              >
+                译中
+              </button>
+            </div>
+          </div>
           <textarea
             ref={textareaRef}
             className="input-box"
             autoFocus
             placeholder="输入粗糙需求，按 Ctrl+Enter 增强为 Agent 可执行指令..."
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              if (inputTranslateError) setInputTranslateError(null);
+            }}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
-                enhance(input, mode, config);
+                cancelInputTranslate();
+                void enhance(input, mode, config, config.output_lang);
               }
             }}
           />
@@ -530,9 +703,73 @@ export default function App() {
               </button>
             </div>
           )}
+          {inputTranslateError && (
+            <div className="error">输入翻译失败：{inputTranslateError}</div>
+          )}
+          <div className="pane-toolbar">
+            <div className="lang-group" title="当前模型方案的增强输出语言（自动随方案记住）">
+              <span className="pane-label">输出</span>
+              <div className="lang-switch">
+                {OUTPUT_LANGS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`lang-btn ${
+                      (config.output_lang ?? "auto") === item.id ? "active" : ""
+                    }`}
+                    title={item.title}
+                    onClick={() => handleOutputLangChange(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pane-actions">
+              {prevOutput !== null && !loading && (
+                <button
+                  type="button"
+                  className="btn mini"
+                  title="还原翻译前的输出原文"
+                  onClick={restoreOutput}
+                >
+                  还原
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn mini"
+                disabled={!output.trim() || loading || inputTranslating}
+                title="将当前增强结果保真翻译为英文"
+                onClick={() => {
+                  cancelInputTranslate();
+                  void translateOutput("en", config);
+                }}
+              >
+                译英
+              </button>
+              <button
+                type="button"
+                className="btn mini"
+                disabled={!output.trim() || loading || inputTranslating}
+                title="将当前增强结果保真翻译为简体中文"
+                onClick={() => {
+                  cancelInputTranslate();
+                  void translateOutput("zh", config);
+                }}
+              >
+                译中
+              </button>
+            </div>
+          </div>
           {error && <div className="error">连接失败：{error}</div>}
           <div className="preview">
-            {output || (loading ? "本地/云端模型流式增强中..." : "增强结果将在这里实时流式呈现")}
+            {output ||
+              (loading
+                ? activeAction === "translate"
+                  ? "正在保真翻译输出结果..."
+                  : "本地/云端模型流式增强中..."
+                : "增强结果将在这里实时流式呈现")}
           </div>
           <div className="footer">
             <div className="footer-left">
@@ -575,20 +812,25 @@ export default function App() {
                     ? "转写中..."
                     : "语音"}
               </button>
-              {(input || output || error) && !loading && (
-                <button className="btn" onClick={handleClear}>
-                  清空
-                </button>
-              )}
-              {loading ? (
-                <button className="btn danger" onClick={cancel}>
+              {(input || output || error || inputTranslateError) &&
+                !loading &&
+                !inputTranslating && (
+                  <button className="btn" onClick={handleClear}>
+                    清空
+                  </button>
+                )}
+              {loading || inputTranslating ? (
+                <button className="btn danger" onClick={stopAllStreams}>
                   停止
                 </button>
               ) : (
                 <button
                   className="btn primary"
                   disabled={!input.trim()}
-                  onClick={() => enhance(input, mode, config)}
+                  onClick={() => {
+                    cancelInputTranslate();
+                    void enhance(input, mode, config, config.output_lang);
+                  }}
                 >
                   增强
                 </button>

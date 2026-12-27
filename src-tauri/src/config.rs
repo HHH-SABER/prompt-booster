@@ -30,6 +30,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_output_lang() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelProfile {
@@ -41,6 +45,9 @@ pub struct ModelProfile {
     pub keep_alive: String,
     #[serde(default = "default_true")]
     pub disable_thinking: bool,
+    /// 默认输出语言："auto" | "en" | "zh"
+    #[serde(default = "default_output_lang")]
+    pub output_lang: String,
 }
 
 impl Default for ModelProfile {
@@ -53,6 +60,7 @@ impl Default for ModelProfile {
             model: default_model(),
             keep_alive: default_keep_alive(),
             disable_thinking: true,
+            output_lang: default_output_lang(),
         }
     }
 }
@@ -67,6 +75,7 @@ pub fn default_profiles() -> Vec<ModelProfile> {
             model: "qwen3.5-9b:8k".to_string(),
             keep_alive: "30m".to_string(),
             disable_thinking: true,
+            output_lang: default_output_lang(),
         },
         ModelProfile {
             id: "strata-qwen4".to_string(),
@@ -76,6 +85,7 @@ pub fn default_profiles() -> Vec<ModelProfile> {
             model: "qwen4-35b-a3b-compact".to_string(),
             keep_alive: String::new(),
             disable_thinking: true,
+            output_lang: default_output_lang(),
         },
         ModelProfile {
             id: "deepseek".to_string(),
@@ -85,6 +95,7 @@ pub fn default_profiles() -> Vec<ModelProfile> {
             model: "deepseek-chat".to_string(),
             keep_alive: String::new(),
             disable_thinking: false,
+            output_lang: default_output_lang(),
         },
         ModelProfile {
             id: "dashscope".to_string(),
@@ -94,6 +105,7 @@ pub fn default_profiles() -> Vec<ModelProfile> {
             model: "qwen-turbo".to_string(),
             keep_alive: String::new(),
             disable_thinking: false,
+            output_lang: default_output_lang(),
         },
         ModelProfile {
             id: "zhipu".to_string(),
@@ -103,6 +115,7 @@ pub fn default_profiles() -> Vec<ModelProfile> {
             model: "glm-4-flash".to_string(),
             keep_alive: String::new(),
             disable_thinking: false,
+            output_lang: default_output_lang(),
         },
         ModelProfile {
             id: "siliconflow".to_string(),
@@ -112,6 +125,7 @@ pub fn default_profiles() -> Vec<ModelProfile> {
             model: "Qwen/Qwen2.5-7B-Instruct".to_string(),
             keep_alive: String::new(),
             disable_thinking: false,
+            output_lang: default_output_lang(),
         },
     ]
 }
@@ -196,6 +210,9 @@ pub struct ModelConfig {
     pub auto_read_clipboard: bool,
     #[serde(default = "default_true")]
     pub disable_thinking: bool,
+    /// 当前激活方案的默认输出语言："auto" | "en" | "zh"
+    #[serde(default = "default_output_lang")]
+    pub output_lang: String,
     #[serde(default = "default_active_profile_id")]
     pub active_profile_id: String,
     #[serde(default = "default_profiles")]
@@ -214,6 +231,7 @@ impl Default for ModelConfig {
             hotkey: default_hotkey(),
             auto_read_clipboard: true,
             disable_thinking: true,
+            output_lang: default_output_lang(),
             active_profile_id: default_active_profile_id(),
             profiles: default_profiles(),
             stt: SttConfig::default(),
@@ -342,5 +360,25 @@ mod tests {
         assert!(parsed.stt.enabled);
         assert_eq!(parsed.stt.base_url, "http://127.0.0.1:8000/v1");
         assert!(parsed.stt.use_cn_mirror);
+    }
+
+    #[test]
+    fn test_legacy_config_without_output_lang_defaults_auto() {
+        let json = r#"{
+            "base_url": "http://127.0.0.1:8081/v1",
+            "model": "muse-1.5",
+            "profiles": [
+                {
+                    "id": "muse",
+                    "name": "Muse 1.5",
+                    "base_url": "http://127.0.0.1:8081/v1",
+                    "model": "muse-1.5"
+                }
+            ]
+        }"#;
+        let parsed: ModelConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.output_lang, "auto");
+        assert_eq!(parsed.profiles.len(), 1);
+        assert_eq!(parsed.profiles[0].output_lang, "auto");
     }
 }

@@ -1,5 +1,7 @@
 export type EnhanceMode = "agent" | "coding" | "concise";
 
+export type OutputLanguage = "auto" | "en" | "zh";
+
 export interface ModelProfile {
   id: string;
   name: string;
@@ -8,6 +10,7 @@ export interface ModelProfile {
   model: string;
   keep_alive: string;
   disable_thinking: boolean;
+  output_lang: OutputLanguage;
 }
 
 export type SettingsTab = "model" | "stt" | "general";
@@ -57,6 +60,7 @@ export interface ModelConfig {
   hotkey: string;
   auto_read_clipboard: boolean;
   disable_thinking: boolean;
+  output_lang: OutputLanguage;
   active_profile_id: string;
   profiles: ModelProfile[];
   stt: SttConfig;
@@ -138,7 +142,8 @@ export const DEFAULT_PROFILES: ModelProfile[] = [
     api_key: "ollama",
     model: "qwen3.5-9b:8k",
     keep_alive: "30m",
-    disable_thinking: true
+    disable_thinking: true,
+    output_lang: "auto"
   },
   {
     id: "strata-qwen4",
@@ -147,7 +152,8 @@ export const DEFAULT_PROFILES: ModelProfile[] = [
     api_key: "",
     model: "qwen4-35b-a3b-compact",
     keep_alive: "",
-    disable_thinking: true
+    disable_thinking: true,
+    output_lang: "auto"
   },
   {
     id: "deepseek",
@@ -156,7 +162,8 @@ export const DEFAULT_PROFILES: ModelProfile[] = [
     api_key: "",
     model: "deepseek-chat",
     keep_alive: "",
-    disable_thinking: false
+    disable_thinking: false,
+    output_lang: "auto"
   },
   {
     id: "dashscope",
@@ -165,7 +172,8 @@ export const DEFAULT_PROFILES: ModelProfile[] = [
     api_key: "",
     model: "qwen-turbo",
     keep_alive: "",
-    disable_thinking: false
+    disable_thinking: false,
+    output_lang: "auto"
   },
   {
     id: "zhipu",
@@ -174,7 +182,8 @@ export const DEFAULT_PROFILES: ModelProfile[] = [
     api_key: "",
     model: "glm-4-flash",
     keep_alive: "",
-    disable_thinking: false
+    disable_thinking: false,
+    output_lang: "auto"
   },
   {
     id: "siliconflow",
@@ -183,7 +192,8 @@ export const DEFAULT_PROFILES: ModelProfile[] = [
     api_key: "",
     model: "Qwen/Qwen2.5-7B-Instruct",
     keep_alive: "",
-    disable_thinking: false
+    disable_thinking: false,
+    output_lang: "auto"
   }
 ];
 
@@ -195,6 +205,7 @@ export const DEFAULT_CONFIG: ModelConfig = {
   hotkey: "Alt+Shift+Space",
   auto_read_clipboard: true,
   disable_thinking: DEFAULT_PROFILES[0].disable_thinking,
+  output_lang: "auto",
   active_profile_id: DEFAULT_PROFILES[0].id,
   profiles: DEFAULT_PROFILES,
   stt: DEFAULT_STT_CONFIG

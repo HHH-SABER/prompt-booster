@@ -39,14 +39,59 @@ pub async fn enhance_prompt(
     input: String,
     mode: String,
     config: ModelConfig,
+    output_lang: Option<String>,
     on_event: Channel<openai_compat::StreamEvent>,
 ) -> Result<(), String> {
     let req_id = cancel_state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
     cancel_state.tx.send_replace(req_id);
     let cancel_rx = cancel_state.tx.subscribe();
 
-    let sys_prompt = prompts::get_system_prompt(&mode);
-    let wrapped_input = prompts::format_user_message(&input);
+    let effective_lang = output_lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| config.output_lang.trim());
+    let sys_prompt = prompts::get_system_prompt(&mode, effective_lang);
+    let wrapped_input = prompts::format_user_message(&input, effective_lang);
+    if let Err(err) = openai_compat::stream_enhance(
+        &config,
+        sys_prompt,
+        &wrapped_input,
+        req_id,
+        cancel_rx,
+        on_event.clone(),
+    )
+    .await
+    {
+        let _ = on_event.send(openai_compat::StreamEvent::Error(err.clone()));
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn translate_text(
+    cancel_state: State<'_, StreamCancelState>,
+    text: String,
+    target_lang: String,
+    config: ModelConfig,
+    on_event: Channel<openai_compat::StreamEvent>,
+) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("待翻译内容为空".to_string());
+    }
+    let normalized_target = match target_lang.trim().to_ascii_lowercase().as_str() {
+        "en" | "english" => "en",
+        "zh" | "zh-cn" | "cn" | "chinese" => "zh",
+        _ => return Err("不支持的目标翻译语言（仅支持 en / zh）".to_string()),
+    };
+
+    let req_id = cancel_state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+    cancel_state.tx.send_replace(req_id);
+    let cancel_rx = cancel_state.tx.subscribe();
+
+    let sys_prompt = prompts::get_translate_system_prompt(normalized_target);
+    let wrapped_input = prompts::format_translate_message(&text, normalized_target);
     if let Err(err) = openai_compat::stream_enhance(
         &config,
         sys_prompt,
