@@ -180,3 +180,13 @@ pub async fn transcribe_audio(
 ) -> Result<String, String> {
     stt::transcribe_audio(&wav_base64, &config).await
 }
+
+#[tauri::command]
+pub fn get_autostart_status() -> platform::AutostartStatus {
+    platform::get_autostart_status()
+}
+
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<platform::AutostartStatus, String> {
+    platform::set_autostart(enabled)
+}

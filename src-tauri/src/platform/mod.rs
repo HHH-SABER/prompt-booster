@@ -13,6 +13,37 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+/// 开机自启状态：supported 表示当前平台/安装形态是否支持该功能
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AutostartStatus {
+    pub supported: bool,
+    pub enabled: bool,
+}
+
+/// 获取开机自启状态
+pub fn get_autostart_status() -> AutostartStatus {
+    #[cfg(target_os = "windows")]
+    return windows::get_autostart_status();
+
+    #[cfg(not(target_os = "windows"))]
+    AutostartStatus {
+        supported: false,
+        enabled: false,
+    }
+}
+
+/// 设置开机自启
+pub fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+    #[cfg(target_os = "windows")]
+    return windows::set_autostart(enabled);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Err("当前系统暂不支持此开机自启设置".to_string())
+    }
+}
+
 pub fn register_platform_shortcut(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     let trimmed = hotkey.trim();
     if trimmed.is_empty() {

@@ -1,6 +1,6 @@
 [package]
 name = "prompt-booster"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 
 [lib]
@@ -25,3 +25,6 @@ base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 bzip2-rs = "0.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.56"

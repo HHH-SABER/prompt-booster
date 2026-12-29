@@ -80,7 +80,9 @@ pub fn run() {
             commands::install_stt_engine,
             commands::cancel_stt_install,
             commands::remove_stt_engine,
-            commands::transcribe_audio
+            commands::transcribe_audio,
+            commands::get_autostart_status,
+            commands::set_autostart
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

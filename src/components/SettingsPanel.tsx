@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   DEFAULT_STT_CONFIG,
+  type AutostartStatus,
   type DiscoveredService,
   type ManagedSttEngine,
   type ModelConfig,
@@ -226,6 +227,10 @@ export function SettingsPanel({
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [autostartSupported, setAutostartSupported] = useState(false);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [savedAutostartEnabled, setSavedAutostartEnabled] = useState(false);
+
   const configRef = useRef(config);
   const installingRef = useRef(false);
   const sttAutoScannedRef = useRef(false);
@@ -239,6 +244,24 @@ export function SettingsPanel({
   useEffect(() => {
     setScanDirsText((config.stt?.scan_dirs ?? []).join("; "));
   }, [config.stt?.scan_dirs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const status = await invoke<AutostartStatus>("get_autostart_status");
+        if (cancelled) return;
+        setAutostartSupported(status.supported);
+        setAutostartEnabled(status.enabled);
+        setSavedAutostartEnabled(status.enabled);
+      } catch {
+        // 静默忽略，保持默认
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -670,6 +693,14 @@ export function SettingsPanel({
     setRecordingHotkey(false);
     setHotkeyPreview("");
     try {
+      if (autostartSupported && autostartEnabled !== savedAutostartEnabled) {
+        const next = await invoke<AutostartStatus>("set_autostart", {
+          enabled: autostartEnabled
+        });
+        setAutostartSupported(next.supported);
+        setAutostartEnabled(next.enabled);
+        setSavedAutostartEnabled(next.enabled);
+      }
       await onSave();
     } catch (err) {
       setSettingsError(errorMessage(err));
@@ -1342,6 +1373,17 @@ export function SettingsPanel({
             />
             <span>热键唤起且输入框为空时，自动读取剪贴板文本</span>
           </label>
+
+          {autostartSupported && (
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={autostartEnabled}
+                onChange={(e) => setAutostartEnabled(e.target.checked)}
+              />
+              <span>开机自动启动（随 Windows 登录静默启动到托盘）</span>
+            </label>
+          )}
         </>
       )}
 

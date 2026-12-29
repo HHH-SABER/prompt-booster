@@ -72,6 +72,11 @@ export interface DiscoveredModel {
   is_chat_model: boolean;
 }
 
+export interface AutostartStatus {
+  supported: boolean;
+  enabled: boolean;
+}
+
 export interface DiscoveredService {
   id: string;
   provider: string;
